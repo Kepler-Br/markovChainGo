@@ -1,9 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
-	"os"
 )
 
 func TwoLetterTokenizer(input []rune) ([]string, error) {
@@ -20,17 +20,6 @@ func TwoLetterTokenizer(input []rune) ([]string, error) {
 	}
 
 	return ret, nil
-}
-
-type CompiledDictionaryKey [1]string
-
-type CompiledDictionaryNode struct {
-	token string
-	value int
-}
-
-type CompiledDictionary struct {
-	dict map[CompiledDictionaryKey][]CompiledDictionaryNode
 }
 
 // TODO: use pointers instead of values
@@ -60,70 +49,35 @@ func (d *Dictionary) print() {
 	}
 }
 
-func (d *Dictionary) compile() CompiledDictionary {
-	compDict := make(map[CompiledDictionaryKey][]CompiledDictionaryNode)
+var NoMoreTokens = errors.New("no more tokens found for %s")
 
-	for token, tokenCountMap := range d.dict {
-		for token2, count := range tokenCountMap {
-			compiledToken := CompiledDictionaryKey(token)
-			if compiledValue, ok := compDict[compiledToken]; ok {
-				compiled := CompiledDictionaryNode{token2, count}
-				compDict[compiledToken] = append(compiledValue, compiled)
-			} else {
-				compiled := CompiledDictionaryNode{token2, count}
-				compDict[compiledToken] = []CompiledDictionaryNode{compiled}
-			}
-		}
+func (d *Dictionary) predict(key DictionaryKey) (string, error) {
+	dictValue := d.dict[key]
+
+	if dictValue == nil {
+		return "", NoMoreTokens
 	}
-
-	//for _, values := range compDict {
-	//	var sum int64 = 0
-	//	for i := 0; i < len(values); i++ {
-	//		values[i].value += sum
-	//		if sum < 0 {
-	//			fmt.Printf("Overflow!")
-	//		}
-	//		sum += values[i].value
-	//	}
-	//}
-
-	return CompiledDictionary{compDict}
-}
-
-func (cd *CompiledDictionary) print() {
-	for k, v := range cd.dict {
-		fmt.Printf("%v: %v\n", k, v)
+	if len(dictValue) == 0 {
+		return "", fmt.Errorf("no tokens found for prediction for token '%v'", key)
 	}
-}
-
-func (cd *CompiledDictionary) predict(key CompiledDictionaryKey) string {
-	defer func() {
-		if r := recover(); r != nil {
-			fmt.Println("Recovered from panic:", r)
-		}
-	}()
-	value := cd.dict[key]
 
 	totalWeight := 0
-	for _, it := range value {
-		totalWeight += it.value
+
+	for _, it := range dictValue {
+		totalWeight += it
 	}
 
-	if len(value) == 0 {
-		// TODO: No continuation?
-		return ""
-	}
-
+	// Weighted random
 	rnd := rand.IntN(totalWeight)
-	for i := 0; i < len(value); i++ {
-		if rnd < value[i].value {
-			return value[i].token
+	for token, freq := range dictValue {
+		if rnd < freq {
+			return token, nil
 		}
-		rnd -= value[i].value
+		rnd -= freq
 	}
 
 	// Nothing found. Should never happen
-	return ""
+	return "", fmt.Errorf("weighted random has failed(?) for token '%v'. Total values: %v", key, len(dictValue))
 }
 
 func NewDictionary() *Dictionary {
@@ -155,15 +109,25 @@ func RunTelegramMarkov(messages []Message) {
 
 		dict.learn(prepended)
 	}
-
-	compiled := dict.compile()
-	fmt.Println("Total dict size:", len(compiled.dict))
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Println("Recovered from panic:", r)
+		}
+	}()
+	fmt.Println("Total dict size:", len(dict.dict))
 	for j := 0; j < 10; j++ {
 		predictedString := []string{"Игорь: "}
 		for i := 0; i < 500; i++ {
 			token := [1]string{predictedString[i]}
-			predicted := compiled.predict(token)
-			predictedString = append(predictedString, predicted)
+			if predicted, err := dict.predict(token); err == nil {
+				predictedString = append(predictedString, predicted)
+			} else {
+				if errors.Is(err, NoMoreTokens) {
+					break
+				} else {
+					panic(err)
+				}
+			}
 		}
 
 		for _, token := range predictedString {
@@ -172,55 +136,4 @@ func RunTelegramMarkov(messages []Message) {
 		fmt.Println()
 	}
 
-}
-
-func RunMarkov(path string) {
-	content, err := os.ReadFile(path)
-	if err != nil {
-		panic(err)
-	}
-
-	tokenized, err := TwoLetterTokenizer([]rune(string(content)))
-
-	if err != nil {
-		panic(err)
-	}
-
-	//frequencies := map[string]int{}
-	//for _, token := range tokenized {
-	//	if _, ok := frequencies[token]; ok {
-	//		frequencies[token] += 1
-	//	} else {
-	//		frequencies[token] = 1
-	//	}
-	//}
-	//
-	//for key, value := range frequencies {
-	//	fmt.Printf("'%v': %v, ", key, value)
-	//}
-
-	dict := NewDictionary()
-	dict.learn(tokenized)
-
-	//dict.print()
-
-	//fmt.Println()
-
-	compiled := dict.compile()
-
-	//compiled.print()
-
-	fmt.Println("Total dict size:", len(compiled.dict))
-
-	predictedString := []string{"Хотя н"}
-	for i := 0; i < 500; i++ {
-		token := [1]string{predictedString[i]}
-		predicted := compiled.predict(token)
-		predictedString = append(predictedString, predicted)
-	}
-
-	for _, token := range predictedString {
-		fmt.Print(token)
-	}
-	fmt.Println()
 }
